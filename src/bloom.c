@@ -42,7 +42,8 @@ static const unsigned char bits_set_table[256] = {B6(0), B6(1), B6(1), B6(2)};
 ***  PRIVATE FUNCTIONS
 *******************************************************************************/
 static uint64_t* __default_hash(int num_hashes, const char *str);
-static uint64_t __fnv_1a(const char *key, int seed);
+static void __default_hashes(const char *str, unsigned int num_hashes, uint64_t *out);
+static uint64_t* __hashes(const BloomFilter *bf, const char *str, uint64_t *buf, unsigned int buf_len);
 static void __reset(BloomFilter *bf);
 static int __calculate_optimal_hashes(BloomFilter *bf);
 static int __read_from_file(BloomFilter *bf, FILE *fp, short on_disk, const char *filename);
@@ -154,24 +155,33 @@ void bloom_filter_stats(const BloomFilter *bf) {
     bloom_filter_count_set_bits(bf), is_on_disk);
 }
 
+/* hashes for most filters fit on the stack (1% false positives needs 7) */
+#define STACK_HASHES 32
+
 int bloom_filter_add_string(BloomFilter *bf, const char *str) {
-    uint64_t *hashes = bloom_filter_calculate_hashes(bf, str, bf->number_hashes);
+    uint64_t buf[STACK_HASHES];
+    uint64_t *hashes = __hashes(bf, str, buf, STACK_HASHES);
     if (hashes == NULL) {  // the hash function could not allocate the hashes
         return BLOOM_FAILURE;
     }
     int res = bloom_filter_add_string_alt(bf, hashes, bf->number_hashes);
-    free(hashes);
+    if (hashes != buf) {
+        free(hashes);
+    }
     return res;
 }
 
 
 int bloom_filter_check_string(const BloomFilter *bf, const char *str) {
-    uint64_t *hashes = bloom_filter_calculate_hashes(bf, str, bf->number_hashes);
+    uint64_t buf[STACK_HASHES];
+    uint64_t *hashes = __hashes(bf, str, buf, STACK_HASHES);
     if (hashes == NULL) {  // the hash function could not allocate the hashes
         return BLOOM_FAILURE;
     }
     int res = bloom_filter_check_string_alt(bf, hashes, bf->number_hashes);
-    free(hashes);
+    if (hashes != buf) {
+        free(hashes);
+    }
     return res;
 }
 
@@ -296,8 +306,10 @@ char* bloom_filter_export_hex_string(const BloomFilter *bf) {
     if (hex == NULL) {  // out of memory
         return NULL;
     }
+    static const char digits[] = "0123456789abcdef";
     for (i = 0; i < bf->bloom_length; ++i) {
-        sprintf(hex + (i * 2), "%02x", bf->bloom[i]); // not the fastest way, but works
+        hex[i * 2] = digits[bf->bloom[i] >> 4];
+        hex[i * 2 + 1] = digits[bf->bloom[i] & 0x0f];
     }
     i = bf->bloom_length * 2;
     sprintf(hex + i, "%016" PRIx64 "", bf->estimated_elements);
@@ -309,6 +321,14 @@ char* bloom_filter_export_hex_string(const BloomFilter *bf) {
     i += 16; // 8 bytes * 2 for hex
     sprintf(hex + i, "%08x", ui);
     return hex;
+}
+
+/* value of a hex digit, or -1 */
+static int __hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
 }
 
 int bloom_filter_import_hex_string_alt(BloomFilter *bf, const char *hex, BloomHashFunction hash_function) {
@@ -349,16 +369,18 @@ int bloom_filter_import_hex_string_alt(BloomFilter *bf, const char *hex, BloomHa
     }
     bf->__is_on_disk = 0; // not on disk
 
+    // decode by hand: calling sscanf per byte re-scanned the rest of the string
+    // each time (quadratic: ~20 s for a 1 MB filter)
     uint64_t i;
     for (i = 0; i < bf->bloom_length; ++i) {
-        unsigned int byte;  // read each byte into an int: "%2hx" wrote 2 bytes into each 1 byte element
-        if (sscanf(hex + (i * 2), "%2x", &byte) != 1) {
+        int hi = __hex_value(hex[i * 2]), lo = __hex_value(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
             fprintf(stderr, "Unable to parse; not a hex string\n");
             free(bf->bloom);
             bf->bloom = NULL;
             return BLOOM_FAILURE;
         }
-        bf->bloom[i] = (unsigned char)byte;
+        bf->bloom[i] = (unsigned char)((hi << 4) | lo);
     }
     return BLOOM_SUCCESS;
 }
@@ -510,10 +532,13 @@ static int __write_to_file(const BloomFilter *bf, FILE *fp, short on_disk) {
     if (on_disk == 0) {
         fwrite(bf->bloom, bf->bloom_length, 1, fp);
     } else {
-        // will need to write out everything by hand
-        uint64_t i;
-        for (i = 0; i < bf->bloom_length; ++i) {
-            fputc(0, fp);
+        // an empty filter: write the zero bits in blocks (not a byte at a time)
+        static const unsigned char zeros[65536] = {0};
+        uint64_t left = bf->bloom_length;
+        while (left > 0 && !ferror(fp)) {
+            size_t n = left < sizeof(zeros) ? (size_t)left : sizeof(zeros);
+            fwrite(zeros, 1, n, fp);
+            left -= n;
         }
     }
     fwrite(&bf->estimated_elements, sizeof(uint64_t), 1, fp);
@@ -581,37 +606,68 @@ static int __read_from_file(BloomFilter *bf, FILE *fp, short on_disk, const char
     return BLOOM_SUCCESS;
 }
 
+/*  Store the count in the file's footer (after the bits and the estimated
+    elements). The footer is inside the mapping, so this is a memory write, not
+    a seek + write system call per add. */
 static void __update_elements_added_on_disk(BloomFilter* bf) {
     if (bf->__is_on_disk == 1) { // only do this if it is on disk!
-        int offset = sizeof(uint64_t) + sizeof(float);
+        unsigned char *footer = bf->bloom + bf->bloom_length + sizeof(uint64_t);
         #pragma omp critical (bloom_filter_critical_on_disk)
         {
-            fseek(bf->filepointer, offset * -1, SEEK_END);
-            fwrite(&bf->elements_added, sizeof(uint64_t), 1, bf->filepointer);
+            memcpy(footer, &bf->elements_added, sizeof(uint64_t));  // may be unaligned
+        }
+    }
+}
+
+/*  FNV-1a (http://www.isthe.com/chongo/tech/comp/fnv/) of the string once
+    per hash, hash i starting from the offset basis + 31 * i. The values must
+    not change: exported filters (also used by pyprobables) depend on them.
+    All the hashes are computed in one pass over the string; independent
+    lanes also let the CPU overlap the multiplications. */
+#define FNV_OFFSET 14695981039346656037ULL
+#define FNV_PRIME  1099511628211ULL
+#define HASH_LANES 8
+static void __default_hashes(const char *str, unsigned int num_hashes, uint64_t *out) {
+    const unsigned char *s = (const unsigned char*)str;
+    size_t len = strlen(str);
+    unsigned int base;
+    for (base = 0; base < num_hashes; base += HASH_LANES) {
+        uint64_t h[HASH_LANES];
+        unsigned int j, n = (num_hashes - base < HASH_LANES) ? num_hashes - base : HASH_LANES;
+        size_t c;
+        for (j = 0; j < HASH_LANES; ++j) {
+            h[j] = FNV_OFFSET + 31 * (uint64_t)(base + j);
+        }
+        for (c = 0; c < len; ++c) {
+            for (j = 0; j < HASH_LANES; ++j) {  // a fixed count the compiler can unroll
+                h[j] = (h[j] ^ s[c]) * FNV_PRIME;
+            }
+        }
+        for (j = 0; j < n; ++j) {
+            out[base + j] = h[j];
         }
     }
 }
 
 /* NOTE: The caller will free the results */
 static uint64_t* __default_hash(int num_hashes, const char *str) {
-    uint64_t *results = (uint64_t*)calloc(num_hashes, sizeof(uint64_t));
+    uint64_t *results = (uint64_t*)calloc(num_hashes > 0 ? num_hashes : 1, sizeof(uint64_t));
     if (results == NULL) {  // out of memory; the callers return a failure
         return NULL;
     }
-    int i;
-    for (i = 0; i < num_hashes; ++i) {
-        results[i] = __fnv_1a(str, i);
+    if (num_hashes > 0) {
+        __default_hashes(str, (unsigned int)num_hashes, results);
     }
     return results;
 }
 
-static uint64_t __fnv_1a(const char *key, int seed) {
-    // FNV-1a hash (http://www.isthe.com/chongo/tech/comp/fnv/)
-    int i, len = strlen(key);
-    uint64_t h = 14695981039346656037ULL + (31 * seed); // FNV_OFFSET 64 bit with magic number seed
-    for (i = 0; i < len; ++i){
-            h = h ^ (unsigned char) key[i];
-            h = h * 1099511628211ULL; // FNV_PRIME 64 bit
+/*  The filter's hashes of `str`: the default hash goes into `buf` when it fits
+    (no allocation); otherwise an allocated array the caller frees (compare the
+    result with `buf`). NULL if that allocation fails. */
+static uint64_t* __hashes(const BloomFilter *bf, const char *str, uint64_t *buf, unsigned int buf_len) {
+    if (bf->hash_function == __default_hash && bf->number_hashes <= buf_len) {
+        __default_hashes(str, bf->number_hashes, buf);
+        return buf;
     }
-    return h;
+    return bloom_filter_calculate_hashes(bf, str, bf->number_hashes);
 }
