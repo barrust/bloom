@@ -19,14 +19,11 @@ extern "C" {
 #endif
 
 #include <inttypes.h>       /* PRIu64 */
+#include <stdio.h>          /* FILE */
 
 /* https://gcc.gnu.org/onlinedocs/gcc/Alternate-Keywords.html#Alternate-Keywords */
 #ifndef __GNUC__
 #define __inline__ inline
-#endif
-
-#ifdef __APPLE__
-    #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
 
 #define BLOOMFILTER_VERSION "1.9.1"
@@ -74,7 +71,9 @@ static __inline__ int bloom_filter_init_on_disk(BloomFilter *bf, uint64_t estima
     return bloom_filter_init_on_disk_alt(bf, estimated_elements, false_positive_rate, filepath, NULL);
 }
 
-/* Import a previously exported bloom filter from a file into memory */
+/*  Import a previously exported bloom filter from a file into memory
+    NOTE: Importing (from a file, on disk, or a hex string) fails if the data
+    is not a valid, complete export of a bloom filter */
 int bloom_filter_import_alt(BloomFilter *bf, const char *filepath, BloomHashFunction hash_function);
 static __inline__ int bloom_filter_import(BloomFilter *bf, const char *filepath) {
     return bloom_filter_import_alt(bf, filepath, NULL);
@@ -109,7 +108,8 @@ void bloom_filter_set_hash_function(BloomFilter *bf, BloomHashFunction hash_func
 /* Print out statistics about the bloom filter */
 void bloom_filter_stats(const BloomFilter *bf);
 
-/* Release all memory used by the bloom filter */
+/*  Release all memory used by the bloom filter; also safe to call after an
+    init or import failed */
 int bloom_filter_destroy(BloomFilter *bf);
 
 /* reset filter to unused state */
@@ -159,7 +159,9 @@ uint64_t bloom_filter_export_size(const BloomFilter *bf);
     elements, etc.
 *******************************************************************************/
 
-/* Merge Bloom Filters - inserts information into res */
+/*  Merge Bloom Filters - inserts information into res
+    NOTE: the count functions return (uint64_t)BLOOM_FAILURE (UINT64_MAX) and
+    the Jaccard index returns BLOOM_FAILURE (-1.0) if the filters don't match */
 int bloom_filter_union(BloomFilter *res, const BloomFilter *bf1, const BloomFilter *bf2);
 uint64_t bloom_filter_count_union_bits_set(const BloomFilter *bf1, const BloomFilter *bf2);
 

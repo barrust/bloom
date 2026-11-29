@@ -29,6 +29,22 @@ test: COMPFLAGS += -coverage
 test: bloom
 	$(CC) ./$(DISTDIR)/bloom.o ./$(TESTDIR)/testsuite.c $(CCFLAGS) $(COMPFLAGS) $(UNKNOWN_PRAGMAS) -o ./$(DISTDIR)/test -g -lcrypto
 
+# Allocation-failure tests: the library is compiled with tests/alloc_override.h
+# force-included, so its malloc/calloc/realloc calls can be made to fail on
+# demand, then tests/alloc_bloom_test.c sweeps its operations under
+# ASan/UBSan (LeakSanitizer on Linux). The harness (tests/alloc_fail.*,
+# tests/alloc_override.h) is shared with barrust/c-utils.
+ALLOCFLAGS=-g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
+test-alloc:
+	$(CC) $(ALLOCFLAGS) $(filter-out -lm,$(COMPFLAGS)) $(UNKNOWN_PRAGMAS) $(CCFLAGS) -include $(TESTDIR)/alloc_override.h -c $(SRCDIR)/bloom.c -o $(DISTDIR)/alloc-bloom.o
+	$(CC) $(ALLOCFLAGS) $(DISTDIR)/alloc-bloom.o $(TESTDIR)/alloc_fail.c $(TESTDIR)/alloc_bloom_test.c $(COMPFLAGS) $(UNKNOWN_PRAGMAS) $(CCFLAGS) -lm -o $(DISTDIR)/alloc_test
+	./$(DISTDIR)/alloc_test
+
+# The public header must compile on its own (include what it uses)
+check-headers:
+	$(CC) $(filter-out -lm,$(COMPFLAGS)) $(CCFLAGS) -Wno-unused-function -fsyntax-only -x c $(SRCDIR)/bloom.h
+	@ echo "header compiles on its own"
+
 runtests:
 	@ if [ -f "./$(DISTDIR)/test" ]; then ./$(DISTDIR)/test; fi
 
@@ -44,9 +60,10 @@ clean:
 	if [ -f "./$(DISTDIR)/test" ]; then rm -rf ./$(DISTDIR)/*.gcno; fi
 	if [ -f "./$(DISTDIR)/test" ]; then rm -rf ./$(DISTDIR)/*.gcda; fi
 	if [ -f "./$(DISTDIR)/test" ]; then rm -r ./$(DISTDIR)/test; fi
+	rm -f ./$(DISTDIR)/alloc-bloom.o ./$(DISTDIR)/alloc_test ./$(DISTDIR)/alloc_test_bloom.blm
 	rm -f ./*.gcno
 	rm -f ./*.gcda
 	rm -f ./*.gcov
 
 bloom:
-	$(CC) -c ./$(SRCDIR)/bloom.c -o ./$(DISTDIR)/bloom.o $(CCFLAGS) $(COMPFLAGS) $(UNKNOWN_PRAGMAS)
+	$(CC) -c ./$(SRCDIR)/bloom.c -o ./$(DISTDIR)/bloom.o $(CCFLAGS) $(filter-out -lm,$(COMPFLAGS)) $(UNKNOWN_PRAGMAS)
