@@ -20,8 +20,6 @@
 #include <unistd.h>         /* close */
 #include "bloom.h"
 
-typedef char* caddr_t;
-
 #define CHECK_BIT_CHAR(c, k)  ((c) & (1 << (k)))
 #define CHECK_BIT(A, k)       (CHECK_BIT_CHAR(A[((k) / 8)], ((k) % 8)))
 // #define set_bit(A,k)          (A[((k) / 8)] |=  (1 << ((k) % 8)))
@@ -45,25 +43,29 @@ static const unsigned char bits_set_table[256] = {B6(0), B6(1), B6(1), B6(2)};
 *******************************************************************************/
 static uint64_t* __default_hash(int num_hashes, const char *str);
 static uint64_t __fnv_1a(const char *key, int seed);
-static void __calculate_optimal_hashes(BloomFilter *bf);
-static void __read_from_file(BloomFilter *bf, FILE *fp, short on_disk, const char *filename);
-static void __write_to_file(const BloomFilter *bf, FILE *fp, short on_disk);
+static void __reset(BloomFilter *bf);
+static int __calculate_optimal_hashes(BloomFilter *bf);
+static int __read_from_file(BloomFilter *bf, FILE *fp, short on_disk, const char *filename);
+static int __write_to_file(const BloomFilter *bf, FILE *fp, short on_disk);
 static void __update_elements_added_on_disk(BloomFilter *bf);
 static int __sum_bits_set_char(unsigned char c);
 static int __check_if_union_or_intersection_ok(const BloomFilter *res, const BloomFilter *bf1, const BloomFilter *bf2);
 
 
 int bloom_filter_init_alt(BloomFilter *bf, uint64_t estimated_elements, float false_positive_rate, BloomHashFunction hash_function) {
-    if(estimated_elements == 0 || estimated_elements > UINT64_MAX || false_positive_rate <= 0.0 || false_positive_rate >= 1.0) {
+    __reset(bf);  // a failed init leaves a filter that bloom_filter_destroy can take
+    if(estimated_elements == 0 || false_positive_rate <= 0.0 || false_positive_rate >= 1.0) {
         return BLOOM_FAILURE;
     }
     bf->estimated_elements = estimated_elements;
     bf->false_positive_probability = false_positive_rate;
-    __calculate_optimal_hashes(bf);
-    if (bf->number_hashes == 0) {  // a false positive rate above about 0.7; every check would succeed
+    if (__calculate_optimal_hashes(bf) != BLOOM_SUCCESS) {  // 0 hashes or too many bits
         return BLOOM_FAILURE;
     }
     bf->bloom = (unsigned char*)calloc(bf->bloom_length + 1, sizeof(char)); // pad to ensure no running off the end
+    if (bf->bloom == NULL) {
+        return BLOOM_FAILURE;
+    }
     bf->elements_added = 0;
     bloom_filter_set_hash_function(bf, hash_function);
     bf->__is_on_disk = 0; // not on disk
@@ -71,13 +73,13 @@ int bloom_filter_init_alt(BloomFilter *bf, uint64_t estimated_elements, float fa
 }
 
 int bloom_filter_init_on_disk_alt(BloomFilter *bf, uint64_t estimated_elements, float false_positive_rate, const char *filepath, BloomHashFunction hash_function) {
-    if(estimated_elements == 0 || estimated_elements > UINT64_MAX || false_positive_rate <= 0.0 || false_positive_rate >= 1.0) {
+    __reset(bf);  // a failed init leaves a filter that bloom_filter_destroy can take
+    if(estimated_elements == 0 || false_positive_rate <= 0.0 || false_positive_rate >= 1.0) {
         return BLOOM_FAILURE;
     }
     bf->estimated_elements = estimated_elements;
     bf->false_positive_probability = false_positive_rate;
-    __calculate_optimal_hashes(bf);
-    if (bf->number_hashes == 0) {  // a false positive rate above about 0.7; every check would succeed
+    if (__calculate_optimal_hashes(bf) != BLOOM_SUCCESS) {  // 0 hashes or too many bits
         return BLOOM_FAILURE;
     }
     bf->elements_added = 0;
@@ -87,8 +89,11 @@ int bloom_filter_init_on_disk_alt(BloomFilter *bf, uint64_t estimated_elements, 
         fprintf(stderr, "Can't open file %s!\n", filepath);
         return BLOOM_FAILURE;
     }
-    __write_to_file(bf, fp, 1);
-    fclose(fp);
+    int written = __write_to_file(bf, fp, 1);
+    if (fclose(fp) != 0 || written != BLOOM_SUCCESS) {  // e.g. the disk is full
+        fprintf(stderr, "Can't write file %s!\n", filepath);
+        return BLOOM_FAILURE;
+    }
     // slightly ineffecient to redo some of the calculations...
     return bloom_filter_import_on_disk_alt(bf, filepath, hash_function);
 }
@@ -133,9 +138,9 @@ void bloom_filter_stats(const BloomFilter *bf) {
     printf("BloomFilter\n\
     bits: %" PRIu64 "\n\
     estimated elements: %" PRIu64 "\n\
-    number hashes: %d\n\
+    number hashes: %u\n\
     max false positive rate: %f\n\
-    bloom length (8 bits): %ld\n\
+    bloom length (8 bits): %lu\n\
     elements added: %" PRIu64 "\n\
     estimated elements added: %" PRIu64 "\n\
     current false positive rate: %f\n\
@@ -223,9 +228,15 @@ float bloom_filter_current_false_positive_rate(const BloomFilter *bf) {
 }
 
 int bloom_filter_export(const BloomFilter *bf, const char *filepath) {
-    // if the bloom is initialized on disk, no need to export it
     if (bf->__is_on_disk == 1) {
-        return BLOOM_SUCCESS;
+        // an on-disk filter exported to its own file is already there; opening
+        // that file for writing would truncate it while it is mapped
+        struct stat target, own;
+        if (stat(filepath, &target) == 0 && fstat(fileno(bf->filepointer), &own) == 0 &&
+                target.st_dev == own.st_dev && target.st_ino == own.st_ino) {
+            return fflush(bf->filepointer) == 0 ? BLOOM_SUCCESS : BLOOM_FAILURE;
+        }
+        // any other path: write it out like an in-memory filter (bf->bloom is the mapping)
     }
     FILE *fp;
     fp = fopen(filepath, "w+b");
@@ -233,32 +244,46 @@ int bloom_filter_export(const BloomFilter *bf, const char *filepath) {
         fprintf(stderr, "Can't open file %s!\n", filepath);
         return BLOOM_FAILURE;
     }
-    __write_to_file(bf, fp, 0);
-    fclose(fp);
+    int written = __write_to_file(bf, fp, 0);
+    if (fclose(fp) != 0 || written != BLOOM_SUCCESS) {  // e.g. the disk is full
+        fprintf(stderr, "Can't write file %s!\n", filepath);
+        return BLOOM_FAILURE;
+    }
     return BLOOM_SUCCESS;
 }
 
 int bloom_filter_import_alt(BloomFilter *bf, const char *filepath, BloomHashFunction hash_function) {
+    __reset(bf);  // a failed import leaves a filter that bloom_filter_destroy can take
     FILE *fp;
     fp = fopen(filepath, "r+b");
     if (fp == NULL) {
         fprintf(stderr, "Can't open file %s!\n", filepath);
         return BLOOM_FAILURE;
     }
-    __read_from_file(bf, fp, 0, NULL);
+    int res = __read_from_file(bf, fp, 0, NULL);
     fclose(fp);
+    if (res != BLOOM_SUCCESS) {
+        fprintf(stderr, "Can't import file %s: not a valid bloom filter\n", filepath);
+        return BLOOM_FAILURE;
+    }
     bloom_filter_set_hash_function(bf, hash_function);
     bf->__is_on_disk = 0; // not on disk
     return BLOOM_SUCCESS;
 }
 
 int bloom_filter_import_on_disk_alt(BloomFilter *bf, const char *filepath, BloomHashFunction hash_function) {
+    __reset(bf);  // a failed import leaves a filter that bloom_filter_destroy can take
     bf->filepointer = fopen(filepath, "r+b");
     if (bf->filepointer == NULL) {
         fprintf(stderr, "Can't open file %s!\n", filepath);
         return BLOOM_FAILURE;
     }
-    __read_from_file(bf, bf->filepointer, 1, filepath);
+    if (__read_from_file(bf, bf->filepointer, 1, filepath) != BLOOM_SUCCESS) {
+        fprintf(stderr, "Can't import file %s: not a valid bloom filter\n", filepath);
+        fclose(bf->filepointer);
+        bf->filepointer = NULL;
+        return BLOOM_FAILURE;
+    }
     // don't close the file pointer here...
     bloom_filter_set_hash_function(bf, hash_function);
     bf->__is_on_disk = 1; // on disk
@@ -287,6 +312,7 @@ char* bloom_filter_export_hex_string(const BloomFilter *bf) {
 }
 
 int bloom_filter_import_hex_string_alt(BloomFilter *bf, const char *hex, BloomHashFunction hash_function) {
+    __reset(bf);  // a failed import leaves a filter that bloom_filter_destroy can take
     uint64_t len = strlen(hex);
     // the footer is 40 hex characters: estimated elements, elements added, and false positive rate
     if (len % 2 != 0 || len < 40) {
@@ -313,12 +339,14 @@ int bloom_filter_import_hex_string_alt(BloomFilter *bf, const char *hex, BloomHa
         return BLOOM_FAILURE;
     }
 
-    __calculate_optimal_hashes(bf);
-    if (bf->number_hashes == 0 || len != bf->bloom_length * 2 + 40) {
+    if (__calculate_optimal_hashes(bf) != BLOOM_SUCCESS || len != bf->bloom_length * 2 + 40) {
         fprintf(stderr, "Unable to parse; the length does not match the bloom filter\n");
         return BLOOM_FAILURE;
     }
     bf->bloom = (unsigned char*)calloc(bf->bloom_length + 1, sizeof(char));  // pad
+    if (bf->bloom == NULL) {
+        return BLOOM_FAILURE;
+    }
     bf->__is_on_disk = 0; // not on disk
 
     uint64_t i;
@@ -430,17 +458,35 @@ float bloom_filter_jaccard_index(const BloomFilter *bf1, const BloomFilter *bf2)
 /*******************************************************************************
 *    PRIVATE FUNCTIONS
 *******************************************************************************/
-static void __calculate_optimal_hashes(BloomFilter *bf) {
+/*  Size the filter from the estimated elements and false positive rate.
+    NOTE: the arithmetic must stay as it is: exported files (also read and
+    written by pyprobables) are only compatible if every version computes the
+    same number of bits and hashes. Returns BLOOM_FAILURE for 0 hashes (a false
+    positive rate above about 0.7, where every check would succeed) or a bit
+    count that doesn't fit in 64 bits. */
+static int __calculate_optimal_hashes(BloomFilter *bf) {
     // calc optimized values
-    long n = bf->estimated_elements;
+    double n = (double)bf->estimated_elements;  // was a long: the same value for every estimate up to LONG_MAX
     float p = bf->false_positive_probability;
-    uint64_t m = ceil((-n * logl(p)) / LOG_TWO_SQUARED);  // AKA pow(log(2), 2);
-    unsigned int k = round(LOG_TWO * m / n);             // AKA log(2.0);
+    double bits = ceil((-n * logl(p)) / LOG_TWO_SQUARED);  // AKA pow(log(2), 2);
+    if (!(bits >= 1.0 && bits < 18446744073709551616.0)) {  // 2^64; also rejects NaN
+        return BLOOM_FAILURE;
+    }
+    uint64_t m = (uint64_t)bits;
+    double hashes = round(LOG_TWO * m / n);              // AKA log(2.0);
+    if (!(hashes >= 1.0 && hashes <= 4294967295.0)) {    // at least 1, and fits an unsigned int
+        return BLOOM_FAILURE;
+    }
     // set paramenters
-    bf->number_hashes = k; // should check to make sure it is at least 1...
+    bf->number_hashes = (unsigned int)hashes;
     bf->number_bits = m;
-    long num_pos = ceil(m / (CHAR_LEN * 1.0));
-    bf->bloom_length = num_pos;
+    bf->bloom_length = (unsigned long)ceil(m / (CHAR_LEN * 1.0));
+    return BLOOM_SUCCESS;
+}
+
+/* Clear every field so a filter whose init / import failed can be destroyed */
+static void __reset(BloomFilter *bf) {
+    memset(bf, 0, sizeof(*bf));
 }
 
 static int __sum_bits_set_char(unsigned char c) {
@@ -458,8 +504,9 @@ static int __check_if_union_or_intersection_ok(const BloomFilter *res, const Blo
     return BLOOM_SUCCESS;
 }
 
-/* NOTE: this assumes that the file handler is open and ready to use */
-static void __write_to_file(const BloomFilter *bf, FILE *fp, short on_disk) {
+/* NOTE: this assumes that the file handler is open and ready to use;
+   returns BLOOM_FAILURE if writing failed */
+static int __write_to_file(const BloomFilter *bf, FILE *fp, short on_disk) {
     if (on_disk == 0) {
         fwrite(bf->bloom, bf->bloom_length, 1, fp);
     } else {
@@ -472,43 +519,66 @@ static void __write_to_file(const BloomFilter *bf, FILE *fp, short on_disk) {
     fwrite(&bf->estimated_elements, sizeof(uint64_t), 1, fp);
     fwrite(&bf->elements_added, sizeof(uint64_t), 1, fp);
     fwrite(&bf->false_positive_probability, sizeof(float), 1, fp);
+    return ferror(fp) ? BLOOM_FAILURE : BLOOM_SUCCESS;
 }
 
-/* NOTE: this assumes that the file handler is open and ready to use */
-static void __read_from_file(BloomFilter *bf, FILE *fp, short on_disk, const char *filename) {
-    int offset = sizeof(uint64_t) * 2 + sizeof(float);
-    fseek(fp, offset * -1, SEEK_END);
-
-    fread(&bf->estimated_elements, sizeof(uint64_t), 1, fp);
-    fread(&bf->elements_added, sizeof(uint64_t), 1, fp);
-    fread(&bf->false_positive_probability, sizeof(float), 1, fp);
-    __calculate_optimal_hashes(bf);
+/*  Read a filter from an open file: the bits, then the footer (estimated
+    elements, elements added, false positive rate). The footer must be valid
+    and the file exactly the size it describes. Returns BLOOM_FAILURE (with
+    nothing allocated or mapped) otherwise.
+    NOTE: this assumes that the file handler is open and ready to use */
+static int __read_from_file(BloomFilter *bf, FILE *fp, short on_disk, const char *filename) {
+    long footer = sizeof(uint64_t) * 2 + sizeof(float);
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        return BLOOM_FAILURE;
+    }
+    long size = ftell(fp);
+    if (size < footer || fseek(fp, -footer, SEEK_END) != 0) {
+        return BLOOM_FAILURE;
+    }
+    if (fread(&bf->estimated_elements, sizeof(uint64_t), 1, fp) != 1 ||
+            fread(&bf->elements_added, sizeof(uint64_t), 1, fp) != 1 ||
+            fread(&bf->false_positive_probability, sizeof(float), 1, fp) != 1) {
+        return BLOOM_FAILURE;
+    }
+    float p = bf->false_positive_probability;
+    if (bf->estimated_elements == 0 || !(p > 0.0 && p < 1.0) || __calculate_optimal_hashes(bf) != BLOOM_SUCCESS) {
+        return BLOOM_FAILURE;
+    }
+    if ((uint64_t)size != (uint64_t)bf->bloom_length + (uint64_t)footer) {  // truncated, or not this filter
+        return BLOOM_FAILURE;
+    }
     rewind(fp);
     if(on_disk == 0) {
         bf->bloom = (unsigned char*)calloc(bf->bloom_length + 1, sizeof(char));
-        size_t read;
-        read = fread(bf->bloom, sizeof(char), bf->bloom_length, fp);
-        if (read != bf->bloom_length) {
-            perror("__read_from_file: ");
-            exit(1);
+        if (bf->bloom == NULL) {
+            return BLOOM_FAILURE;
+        }
+        if (fread(bf->bloom, sizeof(char), bf->bloom_length, fp) != bf->bloom_length) {
+            free(bf->bloom);
+            bf->bloom = NULL;
+            return BLOOM_FAILURE;
         }
     } else {
         struct stat buf;
         int fd = open(filename, O_RDWR);
         if (fd < 0) {
-            perror("open: ");
-            exit(1);
+            return BLOOM_FAILURE;
         }
-        fstat(fd, &buf);
+        if (fstat(fd, &buf) != 0 || (uint64_t)buf.st_size != (uint64_t)size) {
+            close(fd);
+            return BLOOM_FAILURE;
+        }
         bf->__filesize = buf.st_size;
-        bf->bloom = (unsigned char*)mmap((caddr_t)0, bf->__filesize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (bf->bloom == (unsigned char*) - 1) {
-            perror("mmap: ");
-            exit(1);
+        void *map = mmap(NULL, bf->__filesize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);  // the mapping stays valid without the descriptor
+        if (map == MAP_FAILED) {
+            bf->__filesize = 0;
+            return BLOOM_FAILURE;
         }
-        // close the file descriptor
-        close(fd);
+        bf->bloom = (unsigned char*)map;
     }
+    return BLOOM_SUCCESS;
 }
 
 static void __update_elements_added_on_disk(BloomFilter* bf) {
