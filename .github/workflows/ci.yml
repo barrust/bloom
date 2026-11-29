@@ -20,6 +20,21 @@ jobs:
     - name: Run Unittests
       run: make runtests
 
+  sanitizers:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+    - uses: actions/checkout@v7
+    - name: Compile with ASan + UBSan
+      run: |
+        ${{ matrix.compiler }} --version
+        make sanitize CC=${{ matrix.compiler }}
+    - name: Run Unittests
+      run: make runtests
+
   coverage:
       runs-on: ${{ matrix.os }}
       strategy:
