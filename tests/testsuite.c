@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdint.h>
 #include <math.h>
 #include <sys/stat.h>
@@ -966,6 +967,124 @@ MU_TEST(test_bloom_filter_stat) {
 /*******************************************************************************
 *   Testsuite
 *******************************************************************************/
+/*******************************************************************************
+*   Regression tests
+*******************************************************************************/
+static void write_bytes(const char* path, const void* data, size_t n) {
+    FILE* f = fopen(path, "wb");
+    fwrite(data, 1, n, f);
+    fclose(f);
+}
+
+/* a 28 byte file: 8 bytes of bits and a footer claiming estimated elements / fpr */
+static void write_footer_file(const char* path, uint64_t est, float fpr) {
+    unsigned char buf[8 + 2 * sizeof(uint64_t) + sizeof(float)] = {0};
+    uint64_t added = 0;
+    memcpy(buf + 8, &est, sizeof(est));
+    memcpy(buf + 16, &added, sizeof(added));
+    memcpy(buf + 24, &fpr, sizeof(fpr));
+    write_bytes(path, buf, sizeof(buf));
+}
+
+MU_TEST(test_bloom_export_on_disk_other_path) {
+    /* exporting an on-disk filter to another path used to write nothing */
+    char disk[] = "./dist/test_bloom_on_disk_src.blm";
+    char other[] = "./dist/test_bloom_on_disk_other.blm";
+    remove(other);
+    BloomFilter bf;
+    bloom_filter_init_on_disk(&bf, 50000, 0.01, disk);
+    for (int i = 0; i < 5000; ++i) {
+        char key[10] = {0};
+        sprintf(key, "%d", i);
+        bloom_filter_add_string(&bf, key);
+    }
+    mu_assert_int_eq(BLOOM_SUCCESS, bloom_filter_export(&bf, other));
+    bloom_filter_destroy(&bf);
+
+    char digest[33] = {0};
+    calculate_md5sum(other, digest);
+    mu_assert_string_eq("dff430adaf230fe3579d658c1fd3b457", digest);  /* same as an in-memory export */
+    mu_assert_int_eq(59927, fsize(other));
+    remove(disk);
+    remove(other);
+}
+
+MU_TEST(test_bloom_destroy_after_failed_init) {
+    /* init / import used to return before setting any field, so destroy freed garbage */
+    BloomFilter bf;
+    memset(&bf, 0xAB, sizeof(bf));  /* like an uninitialised stack variable */
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_init(&bf, 0, 0.01));
+    bloom_filter_destroy(&bf);
+    memset(&bf, 0xAB, sizeof(bf));
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import(&bf, "./dist/does_not_exist.blm"));
+    bloom_filter_destroy(&bf);
+    memset(&bf, 0xAB, sizeof(bf));
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import_on_disk(&bf, "./dist/does_not_exist.blm"));
+    bloom_filter_destroy(&bf);
+    memset(&bf, 0xAB, sizeof(bf));
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import_hex_string(&bf, "zz"));
+    bloom_filter_destroy(&bf);
+}
+
+MU_TEST(test_bloom_init_too_large) {
+    /* the bit count overflowed and the failed allocation went unchecked:
+       init reported success with no bit array */
+    BloomFilter bf;
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_init(&bf, (uint64_t)1 << 62, 0.01));
+    bloom_filter_destroy(&bf);
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_init(&bf, UINT64_MAX, 0.01));
+    bloom_filter_destroy(&bf);
+}
+
+MU_TEST(test_bloom_import_truncated_file) {
+    /* a file too short for a footer used to import "successfully" with garbage */
+    char filepath[] = "./dist/test_bloom_truncated.blm";
+    write_bytes(filepath, "abc", 3);
+    BloomFilter bf;
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import(&bf, filepath));
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import_on_disk(&bf, filepath));
+    remove(filepath);
+}
+
+MU_TEST(test_bloom_import_short_file) {
+    /* a footer describing a bigger filter than the file: importing into memory
+       exited the program, importing on disk wrote past the mapping on add */
+    char filepath[] = "./dist/test_bloom_short.blm";
+    write_footer_file(filepath, 1000000, 0.01f);
+    BloomFilter bf;
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import(&bf, filepath));
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import_on_disk(&bf, filepath));
+    remove(filepath);
+
+    /* an export missing its last byte */
+    char exported[] = "./dist/test_bloom_short_export.blm";
+    bloom_filter_add_string(&b, "test");
+    bloom_filter_export(&b, exported);
+    FILE* f = fopen(exported, "rb");
+    long n = fsize(exported);
+    unsigned char* data = (unsigned char*)malloc(n);
+    mu_check(fread(data, 1, n, f) == (size_t)n);
+    fclose(f);
+    write_bytes(exported, data, n - 1);
+    free(data);
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import(&bf, exported));
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import_on_disk(&bf, exported));
+    remove(exported);
+}
+
+MU_TEST(test_bloom_import_invalid_footer) {
+    /* a zero footer used to import "successfully" with 0 hashes and 0 bits */
+    char filepath[] = "./dist/test_bloom_bad_footer.blm";
+    BloomFilter bf;
+    write_footer_file(filepath, 0, 0.0f);
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import(&bf, filepath));
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import_on_disk(&bf, filepath));
+    write_footer_file(filepath, 1000, 1.5f);  /* false positive rate out of range */
+    mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import(&bf, filepath));
+    remove(filepath);
+}
+
+
 MU_TEST_SUITE(test_suite) {
     MU_SUITE_CONFIGURE(&test_setup, &test_teardown);
 
@@ -1029,10 +1148,18 @@ MU_TEST_SUITE(test_suite) {
 
     /* Statistics */
     MU_RUN_TEST(test_bloom_filter_stat);
+
+    /* regressions */
+    MU_RUN_TEST(test_bloom_export_on_disk_other_path);
+    MU_RUN_TEST(test_bloom_destroy_after_failed_init);
+    MU_RUN_TEST(test_bloom_init_too_large);
+    MU_RUN_TEST(test_bloom_import_truncated_file);
+    MU_RUN_TEST(test_bloom_import_short_file);
+    MU_RUN_TEST(test_bloom_import_invalid_footer);
 }
 
 
-int main() {
+int main(void) {
     MU_RUN_SUITE(test_suite);
     MU_REPORT();
     printf("Number failed tests: %d\n", minunit_fail);
