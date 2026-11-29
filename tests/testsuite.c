@@ -1085,6 +1085,66 @@ MU_TEST(test_bloom_import_invalid_footer) {
 }
 
 
+MU_TEST(test_bloom_many_hashes) {
+    /* more hashes than fit on the stack: add / check allocate the hashes */
+    BloomFilter bf, alt;
+    bloom_filter_init(&bf, 1000, 1e-10f);
+    bloom_filter_init(&alt, 1000, 1e-10f);
+    mu_check(bf.number_hashes > 32);
+    int errors = 0;
+    for (int i = 0; i < 500; ++i) {
+        char key[16] = {0};
+        sprintf(key, "%d", i);
+        errors += bloom_filter_add_string(&bf, key) != BLOOM_SUCCESS;
+        uint64_t* h = bloom_filter_calculate_hashes(&alt, key, alt.number_hashes);
+        errors += bloom_filter_add_string_alt(&alt, h, alt.number_hashes) != BLOOM_SUCCESS;
+        free(h);
+    }
+    for (int i = 0; i < 500; ++i) {
+        char key[16] = {0};
+        sprintf(key, "%d", i);
+        errors += bloom_filter_check_string(&bf, key) != BLOOM_SUCCESS;
+    }
+    mu_assert_int_eq(0, errors);
+    mu_assert_int_eq(0, memcmp(bf.bloom, alt.bloom, bf.bloom_length));  /* same bits either way */
+    bloom_filter_destroy(&bf);
+    bloom_filter_destroy(&alt);
+}
+
+MU_TEST(test_bloom_import_hex_uppercase) {
+    /* hex digits are accepted in either case */
+    bloom_filter_add_string(&b, "test");
+    char* hex = bloom_filter_export_hex_string(&b);
+    for (char* c = hex; *c; ++c) {
+        if (*c >= 'a' && *c <= 'f') *c -= 'a' - 'A';
+    }
+    BloomFilter bf;
+    mu_assert_int_eq(BLOOM_SUCCESS, bloom_filter_import_hex_string(&bf, hex));
+    mu_assert_int_eq(0, memcmp(b.bloom, bf.bloom, b.bloom_length));
+    mu_assert_int_eq(BLOOM_SUCCESS, bloom_filter_check_string(&bf, "test"));
+    free(hex);
+    bloom_filter_destroy(&bf);
+}
+
+MU_TEST(test_bloom_on_disk_count_persists) {
+    /* the count is stored in the file's footer as elements are added */
+    char filepath[] = "./dist/test_bloom_on_disk_count.blm";
+    BloomFilter bf;
+    bloom_filter_init_on_disk(&bf, 50000, 0.01, filepath);
+    for (int i = 0; i < 1234; ++i) {
+        char key[10] = {0};
+        sprintf(key, "%d", i);
+        bloom_filter_add_string(&bf, key);
+    }
+    bloom_filter_destroy(&bf);
+    mu_assert_int_eq(BLOOM_SUCCESS, bloom_filter_import(&bf, filepath));
+    mu_assert_int_eq(1234, bf.elements_added);
+    mu_assert_int_eq(BLOOM_SUCCESS, bloom_filter_check_string(&bf, "1233"));
+    bloom_filter_destroy(&bf);
+    remove(filepath);
+}
+
+
 MU_TEST_SUITE(test_suite) {
     MU_SUITE_CONFIGURE(&test_setup, &test_teardown);
 
@@ -1156,6 +1216,11 @@ MU_TEST_SUITE(test_suite) {
     MU_RUN_TEST(test_bloom_import_truncated_file);
     MU_RUN_TEST(test_bloom_import_short_file);
     MU_RUN_TEST(test_bloom_import_invalid_footer);
+
+    /* paths added for performance */
+    MU_RUN_TEST(test_bloom_many_hashes);
+    MU_RUN_TEST(test_bloom_import_hex_uppercase);
+    MU_RUN_TEST(test_bloom_on_disk_count_persists);
 }
 
 

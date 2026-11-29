@@ -45,6 +45,12 @@ static void setup_empty(void* p) {
     c->ok = bloom_filter_init(&c->bf, 1000, 0.01) == BLOOM_SUCCESS;
 }
 
+/* more hashes than add / check keep on the stack, so they allocate them */
+static void setup_many_hashes(void* p) {
+    bf_ctx* c = (bf_ctx*)p;
+    c->ok = bloom_filter_init(&c->bf, 1000, 1e-10f) == BLOOM_SUCCESS;
+}
+
 static void setup_filled(void* p) {
     bf_ctx* c = (bf_ctx*)p;
     setup_empty(p);
@@ -170,7 +176,7 @@ MU_TEST(test_init) {
 
 MU_TEST(test_add_check) {
     bf_ctx c;
-    mu_assert_alloc_sweep(setup_empty, op_add_check, teardown, &c);
+    mu_assert_alloc_sweep(setup_many_hashes, op_add_check, teardown, &c);
 }
 
 MU_TEST(test_hex_export) {

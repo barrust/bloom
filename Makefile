@@ -45,6 +45,12 @@ check-headers:
 	$(CC) $(filter-out -lm,$(COMPFLAGS)) $(CCFLAGS) -Wno-unused-function -fsyntax-only -x c $(SRCDIR)/bloom.h
 	@ echo "header compiles on its own"
 
+# Build (with optimizations) and run the benchmarks in ./benchmarks
+BENCHFLAGS=-O2
+bench:
+	$(CC) $(BENCHFLAGS) benchmarks/bloom_bench.c $(SRCDIR)/bloom.c $(COMPFLAGS) $(UNKNOWN_PRAGMAS) $(CCFLAGS) -o $(DISTDIR)/bench
+	./$(DISTDIR)/bench
+
 runtests:
 	@ if [ -f "./$(DISTDIR)/test" ]; then ./$(DISTDIR)/test; fi
 
@@ -60,6 +66,7 @@ clean:
 	if [ -f "./$(DISTDIR)/test" ]; then rm -rf ./$(DISTDIR)/*.gcno; fi
 	if [ -f "./$(DISTDIR)/test" ]; then rm -rf ./$(DISTDIR)/*.gcda; fi
 	if [ -f "./$(DISTDIR)/test" ]; then rm -r ./$(DISTDIR)/test; fi
+	rm -f ./$(DISTDIR)/bench
 	rm -f ./$(DISTDIR)/alloc-bloom.o ./$(DISTDIR)/alloc_test ./$(DISTDIR)/alloc_test_bloom.blm
 	rm -f ./*.gcno
 	rm -f ./*.gcda

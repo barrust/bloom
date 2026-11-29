@@ -116,6 +116,15 @@ bloom_filter_destroy(&bf);
 ## Required Compile Flags:
 -lm
 
+## Development
+
+* `make test` builds the test suite and `make runtests` runs it (the tests use OpenSSL: link with `-lcrypto`)
+* `make sanitize` builds the tests with AddressSanitizer and UndefinedBehaviorSanitizer (then `make runtests`)
+* `make test-alloc` runs the allocation-failure tests: every allocation the library makes is made to fail in turn, under the sanitizers
+* `make check-headers` checks that the public header compiles on its own
+* `make bench` builds and runs the benchmarks in `./benchmarks`
+* `make omp` builds the multi-threaded example in `./tests/bloom_multi_thread.c` with OpenMP
+
 
 ## Backward Compatible Hash Function
 To use the older bloom filters (v1.8.2 or lower) that utilized the default hashing
