@@ -37,6 +37,7 @@ will determine number of hashes and number of bits required
 * Calculate the Jaccard Index between two Bloom Filters
 * **OpenMP** support for generation and lookup
     * Ensure the `bloom.c` file is compiled with `-fopenmp` along with the utilizing program
+    * See [Thread safety](#thread-safety) for what can run at the same time
 
 
 ## Future Enhancements
@@ -111,6 +112,48 @@ if (bloom_filter_check_string(&bf, "blah") == BLOOM_FAILURE) {
 }
 bloom_filter_stats(&bf);
 bloom_filter_destroy(&bf);
+```
+
+## Thread safety
+
+When `bloom.c` is compiled with OpenMP (`-fopenmp`), adding and checking need no
+locking: setting a bit is a single atomic operation, so many threads can share
+one filter, in memory or on disk.
+
+* `bloom_filter_add_string`, `bloom_filter_add_string_alt`,
+  `bloom_filter_check_string`, `bloom_filter_check_string_alt` and
+  `bloom_filter_calculate_hashes` can be called from any number of threads at
+  the same time on the same filter. A check that runs at the same time as the
+  add of the same string may or may not see it; after the threads synchronize
+  (for example, at the end of the parallel loop), every check finds it.
+* Everything else (init, import, export, destroy, clear, union, intersect,
+  `bloom_filter_set_elements_to_estimated`, `bloom_filter_set_hash_function`)
+  must not run while other threads use that filter.
+* Functions that read the whole filter (`bloom_filter_count_set_bits`,
+  `bloom_filter_estimate_elements`, `bloom_filter_current_false_positive_rate`,
+  `bloom_filter_jaccard_index`, `bloom_filter_stats`,
+  `bloom_filter_export_hex_string`) can run alongside each other and alongside
+  checks, but not while elements are being added.
+* A custom hash function must itself be safe to call from several threads.
+* Without OpenMP, the library does no locking at all: guard adds yourself.
+
+``` c
+#include <stdio.h>
+#include "bloom.h"
+
+int main(void) {
+    BloomFilter bf;
+    bloom_filter_init(&bf, 1000000, 0.01);
+    long i;
+    #pragma omp parallel for
+    for (i = 0; i < 1000000; i++) {
+        char key[32];
+        snprintf(key, sizeof(key), "%ld", i);
+        bloom_filter_add_string(&bf, key);  /* no lock needed */
+    }
+    bloom_filter_destroy(&bf);
+    return 0;
+}
 ```
 
 ## Required Compile Flags:
