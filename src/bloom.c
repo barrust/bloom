@@ -220,7 +220,13 @@ int bloom_filter_check_string_alt(const BloomFilter *bf, const uint64_t *hashes,
     unsigned int i;
     int r = BLOOM_SUCCESS;
     for (i = 0; i < bf->number_hashes; ++i) {
-        int tmp_check = CHECK_BIT(bf->bloom, (hashes[i] % bf->number_bits));
+        uint64_t k = hashes[i] % bf->number_bits;
+        unsigned char byte;
+        // OpenMP: adds set bits atomically, so read atomically too (relaxed:
+        // a plain byte load; a check racing an add may or may not see it)
+        #pragma omp atomic read
+        byte = bf->bloom[k / 8];
+        int tmp_check = CHECK_BIT_CHAR(byte, k % 8);
         if (tmp_check == 0) {
             r = BLOOM_FAILURE;
             break; // no need to continue checking
@@ -608,13 +614,19 @@ static int __read_from_file(BloomFilter *bf, FILE *fp, short on_disk, const char
 
 /*  Store the count in the file's footer (after the bits and the estimated
     elements). The footer is inside the mapping, so this is a memory write, not
-    a seek + write system call per add. */
+    a seek + write system call per add.
+    OpenMP: the count is read (atomically) and stored inside one critical
+    section, so the last store always holds every increment made before it:
+    each add increments before it gets here. */
 static void __update_elements_added_on_disk(BloomFilter* bf) {
     if (bf->__is_on_disk == 1) { // only do this if it is on disk!
         unsigned char *footer = bf->bloom + bf->bloom_length + sizeof(uint64_t);
         #pragma omp critical (bloom_filter_critical_on_disk)
         {
-            memcpy(footer, &bf->elements_added, sizeof(uint64_t));  // may be unaligned
+            uint64_t count;
+            #pragma omp atomic read
+            count = bf->elements_added;
+            memcpy(footer, &count, sizeof(count));  // may be unaligned
         }
     }
 }
