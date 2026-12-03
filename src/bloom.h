@@ -38,6 +38,15 @@ extern "C" {
 
 typedef uint64_t* (*BloomHashFunction) (int num_hashes, const char *str);
 
+/*  Thread safety: when bloom.c is compiled with OpenMP (-fopenmp), the add,
+    check and calculate_hashes functions may be called from many threads at
+    once on the same filter (in memory or on disk): bits are set atomically.
+    Every other function must not run while other threads use the filter, and
+    whole-filter reads (count bits, estimates, Jaccard index, stats, hex export)
+    must not run during adds. A custom hash function must be thread safe too.
+    Without OpenMP there are no atomics: guard adds yourself. See README
+    "Thread safety". */
+
 typedef struct bloom_filter {
     /* bloom parameters */
     uint64_t estimated_elements;

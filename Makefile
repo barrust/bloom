@@ -45,6 +45,17 @@ check-headers:
 	$(CC) $(filter-out -lm,$(COMPFLAGS)) $(CCFLAGS) -Wno-unused-function -fsyntax-only -x c $(SRCDIR)/bloom.h
 	@ echo "header compiles on its own"
 
+# OpenMP under ThreadSanitizer: needs clang and the LLVM OpenMP runtime
+# (libomp-dev), whose archer tool lets TSan understand OpenMP. Many threads
+# add to and check one filter; any data race or wrong count fails the run.
+TSANFLAGS=-g -O1 -fsanitize=thread -fopenmp
+test-tsan:
+	$(CC) $(TSANFLAGS) $(TESTDIR)/bloom_omp_test.c $(SRCDIR)/bloom.c $(COMPFLAGS) $(CCFLAGS) -o $(DISTDIR)/omp_test
+	for t in 2 4 8; do \
+		OMP_NUM_THREADS=$$t OMP_TOOL_LIBRARIES=$$($(CC) -print-file-name=libarcher.so) \
+		TSAN_OPTIONS="halt_on_error=1 ignore_noninstrumented_modules=1 suppressions=$(TESTDIR)/tsan.supp" ./$(DISTDIR)/omp_test || exit 1; \
+	done
+
 # Build (with optimizations) and run the benchmarks in ./benchmarks
 BENCHFLAGS=-O2
 bench:
@@ -66,7 +77,7 @@ clean:
 	if [ -f "./$(DISTDIR)/test" ]; then rm -rf ./$(DISTDIR)/*.gcno; fi
 	if [ -f "./$(DISTDIR)/test" ]; then rm -rf ./$(DISTDIR)/*.gcda; fi
 	if [ -f "./$(DISTDIR)/test" ]; then rm -r ./$(DISTDIR)/test; fi
-	rm -f ./$(DISTDIR)/bench
+	rm -f ./$(DISTDIR)/bench ./$(DISTDIR)/omp_test
 	rm -f ./$(DISTDIR)/alloc-bloom.o ./$(DISTDIR)/alloc_test ./$(DISTDIR)/alloc_test_bloom.blm
 	rm -f ./*.gcno
 	rm -f ./*.gcda
