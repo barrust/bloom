@@ -271,7 +271,7 @@ int bloom_filter_export(const BloomFilter *bf, const char *filepath) {
 int bloom_filter_import_alt(BloomFilter *bf, const char *filepath, BloomHashFunction hash_function) {
     __reset(bf);  // a failed import leaves a filter that bloom_filter_destroy can take
     FILE *fp;
-    fp = fopen(filepath, "r+b");
+    fp = fopen(filepath, "rb");  // only read: read-only files can be imported
     if (fp == NULL) {
         fprintf(stderr, "Can't open file %s!\n", filepath);
         return BLOOM_FAILURE;

@@ -5,6 +5,7 @@
 #include <math.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <openssl/evp.h>
 
@@ -490,6 +491,26 @@ MU_TEST(test_bloom_import_fail) {
     mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import(&bf, filepath));
 }
 
+MU_TEST(test_bloom_import_read_only) {
+    /* importing only reads the file, so a read-only file imports (it was also opened for writing, and failed) */
+    if (geteuid() == 0) {
+        printf("\nskipping test_bloom_import_read_only: root can open read-only files for writing\n");
+        return;
+    }
+    char filepath[] = "./dist/test_bloom_import_read_only.blm";
+    bloom_filter_add_string(&b, "test");
+    mu_assert_int_eq(BLOOM_SUCCESS, bloom_filter_export(&b, filepath));
+    chmod(filepath, S_IRUSR);
+
+    BloomFilter bf;
+    int res = bloom_filter_import(&bf, filepath);
+    chmod(filepath, S_IRUSR | S_IWUSR);
+    remove(filepath);
+    mu_assert_int_eq(BLOOM_SUCCESS, res);
+    mu_assert_int_eq(BLOOM_SUCCESS, bloom_filter_check_string(&bf, "test"));
+    bloom_filter_destroy(&bf);
+}
+
 MU_TEST(test_bloom_import_on_disk) {
     char filepath[] = "./dist/test_bloom_import.blm";
     for (int i = 0; i < 5000; ++i) {
@@ -612,7 +633,7 @@ MU_TEST(test_bloom_union_intersection_const_inputs) {
     bloom_filter_init(&u, 100, 0.05);
     bloom_filter_init(&n, 100, 0.05);
     for (int i = 0; i < 50; ++i) {
-        char key[10] = {0};
+        char key[12] = {0};
         sprintf(key, "%d", i);
         bloom_filter_add_string(&x, key);
         sprintf(key, "%d", i + 25);
@@ -771,8 +792,8 @@ MU_TEST(test_bloom_filter_union) {
     bloom_filter_init(&z, 500, 0.01);
 
     for (int i = 0; i < 250; ++i) {
-        char key_y[5] = {0};
-        char key_z[5] = {0};
+        char key_y[12] = {0};
+        char key_z[12] = {0};
         sprintf(key_y, "%d", i);
         sprintf(key_z, "%d", i + 100);
         bloom_filter_add_string(&y, key_y);
@@ -804,8 +825,8 @@ MU_TEST(test_bloom_filter_intersection) {
     bloom_filter_init(&z, 500, 0.01);
 
     for (int i = 0; i < 250; ++i) {
-        char key_y[5] = {0};
-        char key_z[5] = {0};
+        char key_y[12] = {0};
+        char key_z[12] = {0};
         sprintf(key_y, "%d", i);
         sprintf(key_z, "%d", i + 100);
         bloom_filter_add_string(&y, key_y);
@@ -837,8 +858,8 @@ MU_TEST(test_bloom_filter_interesection_57) {
     bloom_filter_init(&z, 16000000, 0.0010);
 
     for (int i = 0; i < 250; ++i) {
-        char key_y[5] = {0};
-        char key_z[5] = {0};
+        char key_y[12] = {0};
+        char key_z[12] = {0};
         sprintf(key_y, "%d", i);
         sprintf(key_z, "%d", i + 100);
         bloom_filter_add_string(&y, key_y);
@@ -876,7 +897,7 @@ MU_TEST(test_bloom_filter_jaccard) {
 
 
     for (int i = 0; i < 400; ++i) {
-        char key_y[5] = {0};
+        char key_y[12] = {0};
         sprintf(key_y, "%d", i);
         bloom_filter_add_string(&y, key_y);
     }
@@ -885,7 +906,7 @@ MU_TEST(test_bloom_filter_jaccard) {
     mu_assert_double_eq(0.0, res);
 
     for (int i = 0; i < 100; ++i) {
-        char key_z[5] = {0};
+        char key_z[12] = {0};
         sprintf(key_z, "%d", i);
         bloom_filter_add_string(&z, key_z);
     }
@@ -893,7 +914,7 @@ MU_TEST(test_bloom_filter_jaccard) {
     mu_assert_double_between(0.24, 0.32, res);
 
     for (int i = 100; i < 200; ++i) {
-        char key_z[5] = {0};
+        char key_z[12] = {0};
         sprintf(key_z, "%d", i);
         bloom_filter_add_string(&z, key_z);
     }
@@ -901,7 +922,7 @@ MU_TEST(test_bloom_filter_jaccard) {
     mu_assert_double_between(0.49, 0.59, res);
 
     for (int i = 200; i < 300; ++i) {
-        char key_z[5] = {0};
+        char key_z[12] = {0};
         sprintf(key_z, "%d", i);
         bloom_filter_add_string(&z, key_z);
     }
@@ -909,7 +930,7 @@ MU_TEST(test_bloom_filter_jaccard) {
     mu_assert_double_between(0.70, 0.85, res);
 
     for (int i = 300; i < 400; ++i) {
-        char key_z[5] = {0};
+        char key_z[12] = {0};
         sprintf(key_z, "%d", i);
         bloom_filter_add_string(&z, key_z);
     }
@@ -1183,6 +1204,7 @@ MU_TEST_SUITE(test_suite) {
     MU_RUN_TEST(test_bloom_export_on_disk);
     MU_RUN_TEST(test_bloom_import);
     MU_RUN_TEST(test_bloom_import_fail);
+    MU_RUN_TEST(test_bloom_import_read_only);
     MU_RUN_TEST(test_bloom_import_on_disk);
     MU_RUN_TEST(test_bloom_import_on_disk_fail);
 
