@@ -5,6 +5,7 @@
 #include <math.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <openssl/evp.h>
 
@@ -488,6 +489,26 @@ MU_TEST(test_bloom_import_fail) {
     char filepath[] = "./dist/test_bloom_import_fail.blm";
     BloomFilter bf;
     mu_assert_int_eq(BLOOM_FAILURE, bloom_filter_import(&bf, filepath));
+}
+
+MU_TEST(test_bloom_import_read_only) {
+    /* importing only reads the file, so a read-only file imports (it was also opened for writing, and failed) */
+    if (geteuid() == 0) {
+        printf("\nskipping test_bloom_import_read_only: root can open read-only files for writing\n");
+        return;
+    }
+    char filepath[] = "./dist/test_bloom_import_read_only.blm";
+    bloom_filter_add_string(&b, "test");
+    mu_assert_int_eq(BLOOM_SUCCESS, bloom_filter_export(&b, filepath));
+    chmod(filepath, S_IRUSR);
+
+    BloomFilter bf;
+    int res = bloom_filter_import(&bf, filepath);
+    chmod(filepath, S_IRUSR | S_IWUSR);
+    remove(filepath);
+    mu_assert_int_eq(BLOOM_SUCCESS, res);
+    mu_assert_int_eq(BLOOM_SUCCESS, bloom_filter_check_string(&bf, "test"));
+    bloom_filter_destroy(&bf);
 }
 
 MU_TEST(test_bloom_import_on_disk) {
@@ -1183,6 +1204,7 @@ MU_TEST_SUITE(test_suite) {
     MU_RUN_TEST(test_bloom_export_on_disk);
     MU_RUN_TEST(test_bloom_import);
     MU_RUN_TEST(test_bloom_import_fail);
+    MU_RUN_TEST(test_bloom_import_read_only);
     MU_RUN_TEST(test_bloom_import_on_disk);
     MU_RUN_TEST(test_bloom_import_on_disk_fail);
 
