@@ -633,7 +633,7 @@ MU_TEST(test_bloom_union_intersection_const_inputs) {
     bloom_filter_init(&u, 100, 0.05);
     bloom_filter_init(&n, 100, 0.05);
     for (int i = 0; i < 50; ++i) {
-        char key[10] = {0};
+        char key[12] = {0};
         sprintf(key, "%d", i);
         bloom_filter_add_string(&x, key);
         sprintf(key, "%d", i + 25);
@@ -792,8 +792,8 @@ MU_TEST(test_bloom_filter_union) {
     bloom_filter_init(&z, 500, 0.01);
 
     for (int i = 0; i < 250; ++i) {
-        char key_y[5] = {0};
-        char key_z[5] = {0};
+        char key_y[12] = {0};
+        char key_z[12] = {0};
         sprintf(key_y, "%d", i);
         sprintf(key_z, "%d", i + 100);
         bloom_filter_add_string(&y, key_y);
@@ -825,8 +825,8 @@ MU_TEST(test_bloom_filter_intersection) {
     bloom_filter_init(&z, 500, 0.01);
 
     for (int i = 0; i < 250; ++i) {
-        char key_y[5] = {0};
-        char key_z[5] = {0};
+        char key_y[12] = {0};
+        char key_z[12] = {0};
         sprintf(key_y, "%d", i);
         sprintf(key_z, "%d", i + 100);
         bloom_filter_add_string(&y, key_y);
@@ -858,8 +858,8 @@ MU_TEST(test_bloom_filter_interesection_57) {
     bloom_filter_init(&z, 16000000, 0.0010);
 
     for (int i = 0; i < 250; ++i) {
-        char key_y[5] = {0};
-        char key_z[5] = {0};
+        char key_y[12] = {0};
+        char key_z[12] = {0};
         sprintf(key_y, "%d", i);
         sprintf(key_z, "%d", i + 100);
         bloom_filter_add_string(&y, key_y);
@@ -897,7 +897,7 @@ MU_TEST(test_bloom_filter_jaccard) {
 
 
     for (int i = 0; i < 400; ++i) {
-        char key_y[5] = {0};
+        char key_y[12] = {0};
         sprintf(key_y, "%d", i);
         bloom_filter_add_string(&y, key_y);
     }
@@ -906,7 +906,7 @@ MU_TEST(test_bloom_filter_jaccard) {
     mu_assert_double_eq(0.0, res);
 
     for (int i = 0; i < 100; ++i) {
-        char key_z[5] = {0};
+        char key_z[12] = {0};
         sprintf(key_z, "%d", i);
         bloom_filter_add_string(&z, key_z);
     }
@@ -914,7 +914,7 @@ MU_TEST(test_bloom_filter_jaccard) {
     mu_assert_double_between(0.24, 0.32, res);
 
     for (int i = 100; i < 200; ++i) {
-        char key_z[5] = {0};
+        char key_z[12] = {0};
         sprintf(key_z, "%d", i);
         bloom_filter_add_string(&z, key_z);
     }
@@ -922,7 +922,7 @@ MU_TEST(test_bloom_filter_jaccard) {
     mu_assert_double_between(0.49, 0.59, res);
 
     for (int i = 200; i < 300; ++i) {
-        char key_z[5] = {0};
+        char key_z[12] = {0};
         sprintf(key_z, "%d", i);
         bloom_filter_add_string(&z, key_z);
     }
@@ -930,7 +930,7 @@ MU_TEST(test_bloom_filter_jaccard) {
     mu_assert_double_between(0.70, 0.85, res);
 
     for (int i = 300; i < 400; ++i) {
-        char key_z[5] = {0};
+        char key_z[12] = {0};
         sprintf(key_z, "%d", i);
         bloom_filter_add_string(&z, key_z);
     }
