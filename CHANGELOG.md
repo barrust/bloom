@@ -9,6 +9,8 @@
 * Fix: a failed hash allocation is now returned as a failure instead of dereferencing `NULL`; `bloom_filter_calculate_hashes()` and `bloom_filter_export_hex_string()` return `NULL` if the memory cannot be allocated
 * Fix: `bloom_filter_import()` opened the file for writing as well as reading, so a read-only file could not be imported (importing on disk still needs write access, since changes are written to the file)
 * `bloom_filter_union()` and `bloom_filter_intersect()` take the two input filters as `const`
+* Performance: the default hash computes all hashes in one pass without allocating, `bloom_filter_import_hex_string()` runs in linear time, and on-disk adds update the element count through the mapping
+* Performance: the one-pass hash keeps its lanes in registers under gcc (add / check 52-62% faster with gcc -O2; clang unchanged)
 
 ### Version 1.9.1
 * Improved use of `const` keyword

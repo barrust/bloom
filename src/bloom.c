@@ -651,7 +651,8 @@ static void __default_hashes(const char *str, unsigned int num_hashes, uint64_t 
             h[j] = FNV_OFFSET + 31 * (uint64_t)(base + j);
         }
         for (c = 0; c < len; ++c) {
-            for (j = 0; j < HASH_LANES; ++j) {  // a fixed count the compiler can unroll
+            #pragma GCC unroll 8
+            for (j = 0; j < HASH_LANES; ++j) {  // keep the lanes in registers
                 h[j] = (h[j] ^ s[c]) * FNV_PRIME;
             }
         }
