@@ -68,28 +68,37 @@ bloom_filter_destroy(&bf);
 ```
 
 ### User Defined Hash Function Example
+This SHA-256 hash (OpenSSL 3, link with `-lcrypto`) gives the same hashes as
+pyprobables' `default_sha256`. The library frees the returned array, and treats
+`NULL` as a failure.
+
 ``` c
-#include <stdlib.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <openssl/sha.h>
+#include <openssl/evp.h>
 #include "bloom.h"
 
-/* Example of a custom hashing function */
-uint64_t* sha256_hash(int num_hashes, char* str) {
-    uint64_t* results = calloc(num_hashes, sizeof(uint64_t));
-    unsigned char digest[SHA256_DIGEST_LENGTH];
-    int i;
-    for (i = 0; i < num_hashes; i++) {
-        SHA256_CTX sha256_ctx;
-        SHA256_Init(&sha256_ctx);
-        if (i == 0) {
-            SHA256_Update(&sha256_ctx, str, strlen(str));
-        } else {
-            SHA256_Update(&sha256_ctx, digest, SHA256_DIGEST_LENGTH);
+/* Each hash is the first 8 bytes of a digest read as a little-endian number, so
+   it is the same on every platform; the first digest is of the string and each
+   later one is of the digest before it */
+static uint64_t* sha256_hash(int num_hashes, const char *str) {
+    uint64_t *results = calloc(num_hashes, sizeof(uint64_t));
+    unsigned char digest[32];
+    if (results == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < num_hashes; ++i) {
+        const void *data = (i == 0) ? (const void *)str : (const void *)digest;
+        size_t len = (i == 0) ? strlen(str) : sizeof(digest);
+        if (EVP_Digest(data, len, digest, NULL, EVP_sha256(), NULL) != 1) {
+            free(results);
+            return NULL;
         }
-        SHA256_Final(digest, &sha256_ctx);
-        results[i] = (uint64_t)* (uint64_t* )digest;
+        for (int b = 7; b >= 0; --b) {
+            results[i] = (results[i] << 8) | digest[b];
+        }
     }
     return results;
 }
