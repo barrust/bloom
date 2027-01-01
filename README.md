@@ -123,6 +123,47 @@ bloom_filter_stats(&bf);
 bloom_filter_destroy(&bf);
 ```
 
+### pyprobables-compatible BLAKE2b Hash
+pyprobables' `default_blake2b` is a faster alternative to the default hash there.
+To share filters built with it, use this function as the hash function here
+(OpenSSL 3, link with `-lcrypto`). Each 64-byte BLAKE2b digest gives 8 hashes, so
+there is one digest per 8 hashes. Keys with a NUL byte cannot be passed as C
+strings, so they cannot be matched.
+
+``` c
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <openssl/evp.h>
+
+/* The first digest is of the string and each later one is of the digest before
+   it; the hashes are the digests read as little-endian 64-bit numbers */
+static uint64_t* blake2b_hash(int num_hashes, const char *str) {
+    uint64_t *results = calloc(num_hashes, sizeof(uint64_t));
+    unsigned char digest[64];
+    if (results == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < num_hashes; ++i) {
+        if (i % 8 == 0) {
+            const void *data = (i == 0) ? (const void *)str : (const void *)digest;
+            size_t len = (i == 0) ? strlen(str) : sizeof(digest);
+            if (EVP_Digest(data, len, digest, NULL, EVP_blake2b512(), NULL) != 1) {
+                free(results);
+                return NULL;
+            }
+        }
+        for (int b = 7; b >= 0; --b) {
+            results[i] = (results[i] << 8) | digest[8 * (i % 8) + b];
+        }
+    }
+    return results;
+}
+
+/* bloom_filter_init_alt(&bf, 10, 0.05, &blake2b_hash); or pass it to
+   bloom_filter_import_alt() to read a filter exported by pyprobables */
+```
+
 ## Thread safety
 
 When `bloom.c` is compiled with OpenMP (`-fopenmp`), adding and checking need no
