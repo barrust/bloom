@@ -68,9 +68,7 @@ bloom_filter_destroy(&bf);
 ```
 
 ### User Defined Hash Function Example
-This SHA-256 hash (OpenSSL 3, link with `-lcrypto`) gives the same hashes as
-pyprobables' `default_sha256`. The library frees the returned array, and treats
-`NULL` as a failure.
+Matches pyprobables' `default_sha256` (OpenSSL 3, link with `-lcrypto`).
 
 ``` c
 #include <stdint.h>
@@ -80,9 +78,6 @@ pyprobables' `default_sha256`. The library frees the returned array, and treats
 #include <openssl/evp.h>
 #include "bloom.h"
 
-/* Each hash is the first 8 bytes of a digest read as a little-endian number, so
-   it is the same on every platform; the first digest is of the string and each
-   later one is of the digest before it */
 static uint64_t* sha256_hash(int num_hashes, const char *str) {
     uint64_t *results = calloc(num_hashes, sizeof(uint64_t));
     unsigned char digest[32];
@@ -124,11 +119,7 @@ bloom_filter_destroy(&bf);
 ```
 
 ### pyprobables-compatible BLAKE2b Hash
-pyprobables' `default_blake2b` is a faster alternative to the default hash there.
-To share filters built with it, use this function as the hash function here
-(OpenSSL 3, link with `-lcrypto`). Each 64-byte BLAKE2b digest gives 8 hashes, so
-there is one digest per 8 hashes. Keys with a NUL byte cannot be passed as C
-strings, so they cannot be matched.
+Matches pyprobables' `default_blake2b` (OpenSSL 3, link with `-lcrypto`).
 
 ``` c
 #include <stdint.h>
@@ -136,8 +127,6 @@ strings, so they cannot be matched.
 #include <string.h>
 #include <openssl/evp.h>
 
-/* The first digest is of the string and each later one is of the digest before
-   it; the hashes are the digests read as little-endian 64-bit numbers */
 static uint64_t* blake2b_hash(int num_hashes, const char *str) {
     uint64_t *results = calloc(num_hashes, sizeof(uint64_t));
     unsigned char digest[64];
@@ -160,8 +149,7 @@ static uint64_t* blake2b_hash(int num_hashes, const char *str) {
     return results;
 }
 
-/* bloom_filter_init_alt(&bf, 10, 0.05, &blake2b_hash); or pass it to
-   bloom_filter_import_alt() to read a filter exported by pyprobables */
+/* bloom_filter_init_alt(&bf, 10, 0.05, &blake2b_hash); */
 ```
 
 ## Thread safety
