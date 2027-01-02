@@ -68,28 +68,32 @@ bloom_filter_destroy(&bf);
 ```
 
 ### User Defined Hash Function Example
+Matches pyprobables' `default_sha256` (OpenSSL 3, link with `-lcrypto`).
+
 ``` c
-#include <stdlib.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <openssl/sha.h>
+#include <openssl/evp.h>
 #include "bloom.h"
 
-/* Example of a custom hashing function */
-uint64_t* sha256_hash(int num_hashes, char* str) {
-    uint64_t* results = calloc(num_hashes, sizeof(uint64_t));
-    unsigned char digest[SHA256_DIGEST_LENGTH];
-    int i;
-    for (i = 0; i < num_hashes; i++) {
-        SHA256_CTX sha256_ctx;
-        SHA256_Init(&sha256_ctx);
-        if (i == 0) {
-            SHA256_Update(&sha256_ctx, str, strlen(str));
-        } else {
-            SHA256_Update(&sha256_ctx, digest, SHA256_DIGEST_LENGTH);
+static uint64_t* sha256_hash(int num_hashes, const char *str) {
+    uint64_t *results = calloc(num_hashes, sizeof(uint64_t));
+    unsigned char digest[32];
+    if (results == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < num_hashes; ++i) {
+        const void *data = (i == 0) ? (const void *)str : (const void *)digest;
+        size_t len = (i == 0) ? strlen(str) : sizeof(digest);
+        if (EVP_Digest(data, len, digest, NULL, EVP_sha256(), NULL) != 1) {
+            free(results);
+            return NULL;
         }
-        SHA256_Final(digest, &sha256_ctx);
-        results[i] = (uint64_t)* (uint64_t* )digest;
+        for (int b = 7; b >= 0; --b) {
+            results[i] = (results[i] << 8) | digest[b];
+        }
     }
     return results;
 }
@@ -112,6 +116,40 @@ if (bloom_filter_check_string(&bf, "blah") == BLOOM_FAILURE) {
 }
 bloom_filter_stats(&bf);
 bloom_filter_destroy(&bf);
+```
+
+### pyprobables-compatible BLAKE2b Hash
+Matches pyprobables' `default_blake2b` (OpenSSL 3, link with `-lcrypto`).
+
+``` c
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <openssl/evp.h>
+
+static uint64_t* blake2b_hash(int num_hashes, const char *str) {
+    uint64_t *results = calloc(num_hashes, sizeof(uint64_t));
+    unsigned char digest[64];
+    if (results == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < num_hashes; ++i) {
+        if (i % 8 == 0) {
+            const void *data = (i == 0) ? (const void *)str : (const void *)digest;
+            size_t len = (i == 0) ? strlen(str) : sizeof(digest);
+            if (EVP_Digest(data, len, digest, NULL, EVP_blake2b512(), NULL) != 1) {
+                free(results);
+                return NULL;
+            }
+        }
+        for (int b = 7; b >= 0; --b) {
+            results[i] = (results[i] << 8) | digest[8 * (i % 8) + b];
+        }
+    }
+    return results;
+}
+
+/* bloom_filter_init_alt(&bf, 10, 0.05, &blake2b_hash); */
 ```
 
 ## Thread safety
